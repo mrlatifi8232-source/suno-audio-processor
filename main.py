@@ -1,4 +1,3 @@
-
 import os
 import uuid
 import shutil
@@ -6,40 +5,32 @@ import subprocess
 import tempfile
 
 from pathlib import Path
-from fastapi import FastAPI, UploadFile, File, HTTPException, Header
+from fastapi import FastAPI, UploadFile, File, Form, Header, HTTPException
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
-app = FastAPI(
-    title="Shiraz Music AI Audio Processor",
-    version="1.0.0"
-)
+app = FastAPI(title="SHIRAZ MUSIC AI Processor", version="2.0")
 
-MAX_FILE_SIZE = 50 * 1024 * 1024
-
-ALLOWED_EXTENSIONS = {
-    ".mp3", ".wav", ".mp4",
-    ".m4a", ".aac", ".flac", ".ogg"
-}
-
+MAX_SIZE = 50 * 1024 * 1024
 API_KEY = os.getenv("PROCESSOR_API_KEY", "")
 
+ALLOWED = {
+    ".mp3", ".wav", ".mp4", ".m4a",
+    ".aac", ".flac", ".ogg", ".webm"
+}
 
-def check_api_key(key):
-    if API_KEY and key != API_KEY:
-        raise HTTPException(
-            status_code=401,
-            detail="Invalid API key"
-        )
+
+def check_key(key):
+    if not API_KEY or key != API_KEY:
+        raise HTTPException(401, "Invalid API key")
 
 
 @app.get("/")
 async def home():
     return {
         "service": "SHIRAZ MUSIC AI",
-        "processor": "Audio 3D Processor",
-        "version": "1.0.0",
-        "status": "online"
+        "status": "online",
+        "version": "2.0"
     }
 
 
@@ -51,72 +42,93 @@ async def health():
 @app.post("/process")
 async def process_audio(
     file: UploadFile = File(...),
+    mode: str = Form("mp3"),
     x_api_key: str = Header(default="")
 ):
-    check_api_key(x_api_key)
+    check_key(x_api_key)
 
-    extension = Path(file.filename or "").suffix.lower()
+    if mode not in {"mp3", "wav", "mp4", "3d"}:
+        raise HTTPException(400, "Invalid output mode")
 
-    if extension not in ALLOWED_EXTENSIONS:
-        raise HTTPException(
-            status_code=400,
-            detail="Unsupported file format"
-        )
+    ext = Path(file.filename or "").suffix.lower()
 
-    input_path = None
-    output_path = None
+    if ext not in ALLOWED:
+        raise HTTPException(400, "Unsupported input format")
+
+    workdir = tempfile.mkdtemp(prefix="shiraz_")
+    input_path = os.path.join(workdir, "input" + ext)
+
+    output_ext = "wav" if mode == "wav" else (
+        "mp4" if mode == "mp4" else "mp3"
+    )
+
+    output_path = os.path.join(
+        workdir,
+        "output_" + uuid.uuid4().hex[:8] + "." + output_ext
+    )
 
     try:
-        data = await file.read(MAX_FILE_SIZE + 1)
+        data = await file.read(MAX_SIZE + 1)
 
         if not data:
-            raise HTTPException(
-                status_code=400,
-                detail="Empty file"
-            )
+            raise HTTPException(400, "Empty file")
 
-        if len(data) > MAX_FILE_SIZE:
-            raise HTTPException(
-                status_code=413,
-                detail="Maximum file size is 50 MB"
-            )
-
-        workdir = tempfile.mkdtemp(prefix="shiraz_")
-
-        input_path = os.path.join(
-            workdir,
-            "input" + extension
-        )
-
-        output_path = os.path.join(
-            workdir,
-            "shiraz_3d_" + uuid.uuid4().hex[:8] + ".mp3"
-        )
+        if len(data) > MAX_SIZE:
+            raise HTTPException(413, "Maximum file size is 50 MB")
 
         with open(input_path, "wb") as f:
             f.write(data)
 
-        # Stereo 3D audio processing
-        audio_filter = (
-            "aformat=channel_layouts=stereo,"
-            "extrastereo=m=1.8:c=0.6,"
-            "aecho=0.8:0.88:60|120:0.18|0.12"
-        )
+        if mode == "mp4":
+            command = [
+                "ffmpeg", "-hide_banner", "-loglevel", "error",
+                "-y",
+                "-f", "lavfi",
+                "-i", "color=c=black:s=1280x720:r=30",
+                "-i", input_path,
+                "-map", "0:v:0",
+                "-map", "1:a:0",
+                "-c:v", "libx264",
+                "-preset", "veryfast",
+                "-tune", "stillimage",
+                "-pix_fmt", "yuv420p",
+                "-c:a", "aac",
+                "-b:a", "192k",
+                "-shortest",
+                "-movflags", "+faststart",
+                output_path
+            ]
 
-        command = [
-            "ffmpeg",
-            "-hide_banner",
-            "-loglevel", "error",
-            "-y",
-            "-i", input_path,
-            "-map", "0:a:0",
-            "-vn",
-            "-af", audio_filter,
-            "-c:a", "libmp3lame",
-            "-b:a", "192k",
-            "-ar", "44100",
-            output_path
-        ]
+        else:
+            command = [
+                "ffmpeg", "-hide_banner", "-loglevel", "error",
+                "-y",
+                "-i", input_path,
+                "-map", "0:a:0",
+                "-vn"
+            ]
+
+            if mode == "3d":
+                command += [
+                    "-af",
+                    "aformat=channel_layouts=stereo,"
+                    "extrastereo=m=1.8:c=0.6,"
+                    "aecho=0.8:0.88:60|120:0.18|0.12"
+                ]
+
+            if mode == "wav":
+                command += [
+                    "-c:a", "pcm_s16le",
+                    "-ar", "44100",
+                    output_path
+                ]
+            else:
+                command += [
+                    "-c:a", "libmp3lame",
+                    "-b:a", "192k",
+                    "-ar", "44100",
+                    output_path
+                ]
 
         result = subprocess.run(
             command,
@@ -127,51 +139,49 @@ async def process_audio(
 
         if result.returncode != 0:
             raise HTTPException(
-                status_code=422,
-                detail="Audio processing failed"
+                422,
+                "Processing failed: " + result.stderr[-1000:]
             )
 
-        if not os.path.exists(output_path):
-            raise HTTPException(
-                status_code=500,
-                detail="Output file was not created"
-            )
+        if not os.path.isfile(output_path):
+            raise HTTPException(500, "Output file missing")
 
-        def cleanup():
-            shutil.rmtree(workdir, ignore_errors=True)
+        names = {
+            "mp3": "SHIRAZ_MUSIC_AI.mp3",
+            "wav": "SHIRAZ_MUSIC_AI.wav",
+            "mp4": "SHIRAZ_MUSIC_AI.mp4",
+            "3d": "SHIRAZ_MUSIC_AI_3D.mp3"
+        }
+
+        media = {
+            "mp3": "audio/mpeg",
+            "3d": "audio/mpeg",
+            "wav": "audio/wav",
+            "mp4": "video/mp4"
+        }
 
         return FileResponse(
             output_path,
-            media_type="audio/mpeg",
-            filename="SHIRAZ_MUSIC_AI_3D.mp3",
-            background=BackgroundTask(cleanup)
+            media_type=media[mode],
+            filename=names[mode],
+            background=BackgroundTask(
+                shutil.rmtree,
+                workdir,
+                ignore_errors=True
+            )
         )
 
     except subprocess.TimeoutExpired:
-        raise HTTPException(
-            status_code=408,
-            detail="Processing timeout"
-        )
+        shutil.rmtree(workdir, ignore_errors=True)
+        raise HTTPException(408, "Processing timeout")
 
     except HTTPException:
-        if input_path:
-            shutil.rmtree(
-                os.path.dirname(input_path),
-                ignore_errors=True
-            )
+        shutil.rmtree(workdir, ignore_errors=True)
         raise
 
     except Exception:
-        if input_path:
-            shutil.rmtree(
-                os.path.dirname(input_path),
-                ignore_errors=True
-            )
-
-        raise HTTPException(
-            status_code=500,
-            detail="Internal processing error"
-        )
+        shutil.rmtree(workdir, ignore_errors=True)
+        raise HTTPException(500, "Internal processing error")
 
     finally:
         await file.close()
