@@ -1,3 +1,4 @@
+
 import os
 import uuid
 import shutil
@@ -9,7 +10,7 @@ from fastapi import FastAPI, UploadFile, File, Form, Header, HTTPException
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
-app = FastAPI(title="SHIRAZ MUSIC AI Processor", version="2.0")
+app = FastAPI(title="SHIRAZ MUSIC AI Processor", version="2.1")
 
 MAX_SIZE = 50 * 1024 * 1024
 API_KEY = os.getenv("PROCESSOR_API_KEY", "")
@@ -30,13 +31,13 @@ async def home():
     return {
         "service": "SHIRAZ MUSIC AI",
         "status": "online",
-        "version": "2.0"
+        "version": "2.1"
     }
 
 
 @app.get("/health")
 async def health():
-    return {"status": "ok"}
+    return {"status": "ok", "version": "2.1"}
 
 
 @app.post("/process")
@@ -112,7 +113,7 @@ async def process_audio(
                 command += [
                     "-af",
                     "aformat=channel_layouts=stereo,"
-                    "extrastereo=m=1.8:c=0.6,"
+                    "extrastereo=m=1.8,"
                     "aecho=0.8:0.88:60|120:0.18|0.12"
                 ]
 
@@ -145,6 +146,9 @@ async def process_audio(
 
         if not os.path.isfile(output_path):
             raise HTTPException(500, "Output file missing")
+
+        if os.path.getsize(output_path) == 0:
+            raise HTTPException(500, "Output file is empty")
 
         names = {
             "mp3": "SHIRAZ_MUSIC_AI.mp3",
@@ -179,9 +183,12 @@ async def process_audio(
         shutil.rmtree(workdir, ignore_errors=True)
         raise
 
-    except Exception:
+    except Exception as e:
         shutil.rmtree(workdir, ignore_errors=True)
-        raise HTTPException(500, "Internal processing error")
+        raise HTTPException(
+            500,
+            "Internal processing error: " + str(e)[:300]
+        )
 
     finally:
         await file.close()
